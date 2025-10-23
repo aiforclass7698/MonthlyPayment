@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>貸款月付金試算器</title>
+  <style>
+    :root { --bg:#0f172a; --card:#111827; --muted:#94a3b8; --fg:#e5e7eb; --accent:#22c55e; }
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 ui-sans-serif,system-ui}
+    .wrap{max-width:960px;margin:40px auto;padding:0 16px}
+    .card{background:var(--card);border:1px solid #1f2937;border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    h1{font-size:28px;margin:0 0 12px}
+    .grid{display:grid;gap:16px;grid-template-columns:repeat(12,1fr)}
+    .col-4{grid-column:span 4} .col-6{grid-column:span 6} .col-12{grid-column:span 12}
+    @media (max-width:800px){ .col-4,.col-6{grid-column:span 12} }
+    label{display:block;font-size:14px;color:var(--muted);margin-bottom:6px}
+    input,select{width:100%;padding:12px 14px;border-radius:10px;border:1px solid #374151;background:#0b1220;color:var(--fg)}
+    button{cursor:pointer;padding:12px 18px;border-radius:12px;border:0;background:var(--accent);color:#062a10;font-weight:700}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    .row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+    .kpi{display:flex;justify-content:space-between;align-items:center;background:#0b1220;border:1px solid #1f2937;border-radius:12px;padding:14px 16px}
+    .kpi small{color:var(--muted)} .kpi b{font-size:22px}
+    .help{color:var(--muted);font-size:13px}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{padding:10px 8px;border-bottom:1px solid #1f2937;text-align:right}
+    th:first-child,td:first-child{text-align:left}
+    details{margin-top:8px}
+    .err{color:#fca5a5;font-size:14px}
+    .badge{font-size:12px;padding:2px 8px;border-radius:999px;background:#0b1220;border:1px solid #1f2937;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>貸款月付金試算器 <span class="badge">專業版</span></h1>
+    <div class="card">
+      <div class="grid">
+        <div class="col-4">
+          <label for="amount">貸款金額（元）</label>
+          <input id="amount" type="number" inputmode="decimal" placeholder="例如 1000000" min="0" step="1000">
+          <div class="help">僅限非負數；可輸入含小數</div>
+        </div>
+        <div class="col-4">
+          <label for="apr">年利率（%）</label>
+          <input id="apr" type="number" inputmode="decimal" placeholder="例如 2.5" step="0.01">
+          <div class="help">固定利率；可改寫成變動利率來源</div>
+        </div>
+        <div class="col-4">
+          <label for="months">期數（月）</label>
+          <input id="months" type="number" inputmode="numeric" placeholder="例如 60" min="1" step="1">
+          <div class="help">總期數（例如 5 年 = 60 月）</div>
+        </div>
+
+        <div class="col-6">
+          <label for="rounding">金額顯示</label>
+          <select id="rounding">
+            <option value="0">四捨五入到整數</option>
+            <option value="2">四捨五入到小數點 2 位</option>
+          </select>
+        </div>
+        <div class="col-6 row" style="justify-content:flex-end">
+          <button id="calc">開始試算</button>
+          <button id="reset" style="background:#64748b;color:#0b1220">清除</button>
+        </div>
+
+        <div class="col-12 err" id="error"></div>
+
+        <div class="col-12 grid" id="result" style="display:none;gap:12px">
+          <div class="col-4 kpi"><div><small>每月應付</small><div id="m1"><b>-</b></div></div></div>
+          <div class="col-4 kpi"><div><small>總還款金額</small><div id="total"><b>-</b></div></div></div>
+          <div class="col-4 kpi"><div><small>總利息支出</small><div id="interest"><b>-</b></div></div></div>
+        </div>
+
+        <div class="col-12">
+          <details id="sens">
+            <summary>利率敏感度（±0.5%、±1%、±2%）</summary>
+            <div id="sensTable"></div>
+          </details>
+        </div>
+
+        <div class="col-12">
+          <details>
+            <summary>顯示攤還明細表（每期本金/利息/餘額）</summary>
+            <div id="amort"></div>
+          </details>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // --------- 核心計算：單一固定利率等額本息 ----------
+    function pmt(principal, annualRatePct, months) {
+      const r = (annualRatePct / 100) / 12;          // 月利率
+      if (months <= 0) throw new Error("期數需為正整數");
+      if (principal < 0) throw new Error("貸款金額不可為負");
+      if (!isFinite(principal) || !isFinite(annualRatePct) || !isFinite(months))
+        throw new Error("輸入格式有誤");
+
+      if (r === 0) return principal / months;        // 零利率特例
+      const x = Math.pow(1 + r, months);
+      return principal * (r * x) / (x - 1);
+    }
+
+    // --------- 攤還明細 ----------
+    function amortization(principal, annualRatePct, months, monthlyPayment) {
+      const r = (annualRatePct / 100) / 12;
+      let bal = principal;
+      const rows = [];
+      for (let i = 1; i <= months; i++) {
+        const interest = r === 0 ? 0 : bal * r;
+        const principalPay = Math.min(monthlyPayment - interest, bal);
+        bal = Math.max(bal - principalPay, 0);
+        rows.push({ period: i, principal: principalPay, interest, balance: bal });
+        if (bal <= 0) break;
+      }
+      return rows;
+    }
+
+    // --------- 金額格式化 ----------
+    function fmt(n, digits = 0) {
+      return Number(n).toLocaleString("zh-TW", {
+        minimumFractionDigits: digits, maximumFractionDigits: digits
+      });
+    }
+
+    // --------- 利率敏感度表 ----------
+    function renderSensitivity(principal, apr, months, roundingDigits) {
+      const deltas = [-2, -1, -0.5, 0, 0.5, 1, 2];
+      const rows = deltas.map(d => {
+        const rate = Math.max(apr + d, 0);
+        const pay = pmt(principal, rate, months);
+        return `<tr><td>${rate.toFixed(2)}%</td><td>${fmt(round(pay, roundingDigits), roundingDigits)}</td></tr>`;
+      });
+      return `
+        <table>
+          <thead><tr><th style="text-align:left">假設年利率</th><th>對應月付金</th></tr></thead>
+          <tbody>${rows.join("")}</tbody>
+        </table>`;
+    }
+
+    // --------- 四捨五入工具 ----------
+    function round(value, digits) {
+      const p = Math.pow(10, digits);
+      return Math.round((value + Number.EPSILON) * p) / p;
+    }
+
+    // --------- 事件綁定 ----------
+    const $ = (id) => document.getElementById(id);
+    $("calc").addEventListener("click", () => {
+      $("error").textContent = "";
+      $("result").style.display = "none";
+      $("amort").innerHTML = "";
+      $("sensTable").innerHTML = "";
+
+      const principal = parseFloat($("amount").value);
+      const apr = parseFloat($("apr").value);
+      const months = parseInt($("months").value, 10);
+      const digits = parseInt($("rounding").value, 10);
+
+      try {
+        if (isNaN(principal) || isNaN(apr) || isNaN(months))
+          throw new Error("請完整輸入金額、利率與期數。");
+        if (principal === 0) throw new Error("貸款金額不可為 0。");
+        if (months < 1) throw new Error("期數至少為 1。");
+        if (apr < 0) throw new Error("年利率不可為負。");
+
+        const pay = pmt(principal, apr, months);
+        const monthly = round(pay, digits);
+        const total = round(monthly * months, digits);
+        const interest = round(total - principal, digits);
+
+        $("m1").innerHTML = `<b>$ ${fmt(monthly, digits)}</b>`;
+        $("total").innerHTML = `<b>$ ${fmt(total, digits)}</b>`;
+        $("interest").innerHTML = `<b>$ ${fmt(interest, digits)}</b>`;
+        $("result").style.display = "grid";
+
+        // 攤還表
+        const rows = amortization(principal, apr, months, pay);
+        const tr = rows.map(r =>
+          `<tr><td>${r.period}</td><td>${fmt(round(r.principal, digits), digits)}</td><td>${fmt(round(r.interest, digits), digits)}</td><td>${fmt(round(r.balance, digits), digits)}</td></tr>`
+        ).join("");
+        $("amort").innerHTML = `
+          <table>
+            <thead>
+              <tr>
+                <th>期數</th><th>償還本金</th><th>利息</th><th>剩餘本金</th>
+              </tr>
+            </thead>
+            <tbody>${tr}</tbody>
+          </table>`;
+
+        // 敏感度
+        $("sensTable").innerHTML = renderSensitivity(principal, apr, months, digits);
+
+      } catch (e) {
+        $("error").textContent = e.message;
+      }
+    });
+
+    $("reset").addEventListener("click", () => {
+      ["amount","apr","months"].forEach(id => $(id).value = "");
+      $("rounding").value = "0";
+      $("error").textContent = "";
+      $("result").style.display = "none";
+      $("amort").innerHTML = "";
+      $("sensTable").innerHTML = "";
+    });
+  </script>
+</body>
+</html>
